@@ -12,8 +12,22 @@
 </head>
 <body>
   <div id="app" class="app-shell">
-    <!-- Layer 1: Top 15% (Read-only HUD) -->
+    <!-- Layer 1: Top 15% (Read-only HUD + SNS Danmaku Backdrop + Noren Cut-in) -->
     <header class="layer-hud" aria-label="ステータス">
+      <!-- SNSバズ・フィーバー用ライブコメント弾幕（上部ステータス帯裏） -->
+      <div id="danmaku-layer" class="danmaku-layer" aria-hidden="true"></div>
+
+      <!-- 新メニュー開発！赤い和風のれんカットイン（非モーダル） -->
+      <div id="noren-cutin" class="noren-cutin hidden" aria-live="polite">
+        <div class="noren-panels">
+          <span>新</span><span>メ</span><span>ニ</span><span>ュ</span><span>ー</span><span>開</span><span>発</span><span>！</span>
+        </div>
+        <div class="noren-body">
+          <strong id="noren-recipe-name">縁日の原風景</strong>
+          <span id="noren-recipe-bonus">永続 全売上 ×1.05</span>
+        </div>
+      </div>
+
       <div class="hud-top">
         <div class="money-block">
           <div class="money-row">
@@ -22,6 +36,7 @@
           </div>
           <div class="rate-row">
             <span id="rate-value" class="rate-value">¥0/s</span>
+            <span id="pps-value" class="pps-value hidden">0個/s</span>
             <span id="char-pill" class="char-pill hidden" aria-label="炭化ストック">
               <span class="char-dot"></span>
               <span id="char-count">0</span>
@@ -57,11 +72,10 @@
       <section class="layer-plate" id="plate-zone" aria-label="たこ焼き鉄板"></section>
     </main>
 
-    <!-- Layer 4: Bottom 25% (Upgrade Dock) -->
+    <!-- Layer 4: Bottom 25% (Upgrade Dock + One-Handed Feature Tabs) -->
     <footer class="layer-dock" aria-label="強化ドック">
       <div class="dock-action-row">
         <div class="special-actions" id="special-actions">
-          <!-- 極火ブースト（炭化炉） button: shown when char_furnace is unlocked -->
           <button id="btn-gokuka" class="action-btn action-gokuka hidden" type="button">
             <span class="action-fill" id="gokuka-fill"></span>
             <span class="action-content">
@@ -70,7 +84,6 @@
             </span>
           </button>
 
-          <!-- まかない変換 button: shown when first burn happens -->
           <button id="btn-makanai" class="action-btn action-makanai hidden" type="button">
             <span class="action-fill" id="makanai-fill"></span>
             <span class="action-content">
@@ -79,7 +92,6 @@
             </span>
           </button>
 
-          <!-- Subtle gesture guide before furnace/makanai appear -->
           <div id="dock-hint" class="dock-hint">1本指でなぞるだけで投入・返し・回収</div>
         </div>
 
@@ -91,7 +103,94 @@
       </div>
 
       <div id="upgrade-rail" class="upgrade-rail" aria-label="強化カード"></div>
+
+      <!-- Bottom Compact Nav Tabs (Prep Drawer / Recipe Codex / School) -->
+      <nav class="dock-nav-bar" aria-label="屋台メニュー">
+        <button id="btn-open-prep" class="dock-nav-btn" type="button">
+          <span>🥣 仕込み</span>
+          <span id="nav-prep-badge" class="nav-badge">9/108</span>
+        </button>
+        <button id="btn-open-codex" class="dock-nav-btn" type="button">
+          <span>📖 図鑑</span>
+          <span id="nav-codex-badge" class="nav-badge">0/30</span>
+        </button>
+        <button id="btn-open-school" class="dock-nav-btn dock-nav-school hidden" type="button">
+          <span id="nav-school-label">🏯 流派選択</span>
+        </button>
+      </nav>
     </footer>
+
+    <!-- Half-Screen One-Handed Prep Drawer (裏の鉄板が見え続け、そのままペイント可能) -->
+    <section id="prep-drawer" class="prep-drawer hidden" aria-label="7層仕込みドロワー">
+      <div class="drawer-header">
+        <div class="drawer-title-group">
+          <strong class="drawer-title">🥣 7層仕込み</strong>
+          <div id="active-recipes-strip" class="active-recipes-strip"></div>
+        </div>
+        <div class="drawer-head-actions">
+          <button id="btn-auto-synergy" class="synergy-btn" type="button">✨ 最適編成</button>
+          <button id="btn-close-prep" class="drawer-close" type="button" aria-label="閉じる">✕</button>
+        </div>
+      </div>
+
+      <!-- マイメニュー（プリセット3枠）＋ 新食材開発 -->
+      <div class="drawer-tools-row">
+        <div class="preset-group" role="group" aria-label="マイメニュー">
+          <span class="preset-label">My</span>
+          <button type="button" class="preset-btn" data-preset="0">1</button>
+          <button type="button" class="preset-btn" data-preset="1">2</button>
+          <button type="button" class="preset-btn" data-preset="2">3</button>
+          <button type="button" id="btn-preset-save-mode" class="preset-save-btn">保存</button>
+        </div>
+        <div class="research-group">
+          <button type="button" id="btn-research-money" class="research-btn">🔬 新食材 ¥350</button>
+          <button type="button" id="btn-research-char" class="research-btn research-char hidden">🔥 焦げ5</button>
+        </div>
+      </div>
+
+      <!-- 7層切替タブ -->
+      <div id="layer-tabs" class="layer-tabs" role="tablist"></div>
+
+      <!-- 具材ペイント案内バー（メイン具材タブ選択時のみ表示） -->
+      <div id="paint-banner" class="paint-banner hidden">
+        <span id="paint-banner-text">🎨 上の鉄板をなぞって穴ごとに塗り分け！</span>
+        <button type="button" id="btn-paint-all" class="paint-all-btn">全穴に塗る</button>
+      </div>
+
+      <!-- 解放済み素材チップ一覧 -->
+      <div id="layer-items-grid" class="layer-items-grid"></div>
+    </section>
+  </div>
+
+  <!-- 隠れレシピ図鑑モーダル (30種) -->
+  <div id="codex-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="codex-title">
+    <div class="modal-sheet modal-tall">
+      <div class="modal-header">
+        <div>
+          <h2 id="codex-title">📖 隠れレシピ図鑑 (30種)</h2>
+          <div id="codex-bonus-line" class="codex-bonus-line">発見 0/30 ・ 永続ボーナス 全売上 ×1.00</div>
+        </div>
+        <button id="btn-close-codex" class="modal-close" type="button" aria-label="閉じる">✕</button>
+      </div>
+      <div id="codex-cat-tabs" class="codex-cat-tabs"></div>
+      <div id="codex-list" class="codex-list"></div>
+    </div>
+  </div>
+
+  <!-- 3大流派選択モーダル（累計¥500,000解禁） -->
+  <div id="school-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="school-title">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="school-title">🏯 3大流派選択</h2>
+        <button id="btn-close-school" class="modal-close" type="button" aria-label="閉じる">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="school-intro" class="school-intro">
+          累計売上 ¥500,000 達成！極める流派を1つ選ぶと、固有パッシブと専用強化ツリー2種が解放されます。
+        </p>
+        <div id="school-cards" class="school-cards"></div>
+      </div>
+    </div>
   </div>
 
   <!-- Settings Modal -->
@@ -123,12 +222,12 @@
             <strong id="stat-cooked">0個</strong>
           </div>
           <div class="stat-cell">
-            <span class="stat-label">ジャスト返し</span>
-            <strong id="stat-just">0回</strong>
+            <span class="stat-label">発見レシピ</span>
+            <strong id="stat-recipes">0 / 30</strong>
           </div>
           <div class="stat-cell">
-            <span class="stat-label">最大コンボ</span>
-            <strong id="stat-chain">0 CHAIN</strong>
+            <span class="stat-label">解放素材</span>
+            <strong id="stat-items">9 / 108</strong>
           </div>
         </div>
 
