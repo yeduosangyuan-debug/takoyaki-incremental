@@ -12,7 +12,7 @@
 </head>
 <body>
   <div id="app" class="app-shell">
-    <!-- Layer 1: Top 15% (Read-only HUD + SNS Danmaku Backdrop + Noren Cut-in) -->
+    <!-- Layer 1: Top 15% (Read-only HUD + Ocean Tako Stock Gauge + Danmaku + Noren) -->
     <header class="layer-hud" aria-label="ステータス">
       <!-- SNSバズ・フィーバー用ライブコメント弾幕（上部ステータス帯裏） -->
       <div id="danmaku-layer" class="danmaku-layer" aria-hidden="true"></div>
@@ -50,8 +50,18 @@
           </svg>
         </button>
       </div>
-      <div class="ticker-bar" aria-live="polite">
-        <span class="ticker-tag">屋台便り</span>
+
+      <!-- Phase 3: 海洋タコ在庫ゲージ（秒間100個突破で解放） -->
+      <div id="tako-gauge-bar" class="tako-gauge-bar hidden" aria-label="海洋タコ在庫">
+        <div id="tako-gauge-fill" class="tako-gauge-fill" style="width: 100%"></div>
+        <div class="tako-gauge-content">
+          <span id="tako-gauge-label">🐙 海洋タコ在庫 100.0%</span>
+          <span id="tako-gauge-net">10.00万 (+0/s)</span>
+        </div>
+      </div>
+
+      <div id="ticker-bar" class="ticker-bar" aria-live="polite">
+        <span id="ticker-tag" class="ticker-tag">屋台便り</span>
         <div class="ticker-viewport">
           <span id="ticker-text" class="ticker-text">鉄板をなぞって投入！緑リングでクルッと返し</span>
         </div>
@@ -61,6 +71,15 @@
     <!-- Combined Stage (18%) + Iron Plate (42%) = 60% seamless canvas area -->
     <main class="playfield" id="playfield">
       <canvas id="game-canvas" class="game-canvas"></canvas>
+
+      <!-- おかえり集計バナー（オフライン収益） -->
+      <div id="offline-banner" class="offline-banner hidden" role="status">
+        <div class="offline-info">
+          <strong id="offline-title">おかえり！ 10分の自動稼働</strong>
+          <span id="offline-detail">+¥0 ・ タコ +0 ・ 焦げ +0</span>
+        </div>
+        <button id="btn-claim-offline" class="offline-claim-btn" type="button">受け取る</button>
+      </div>
 
       <!-- Layer 2: Upper-middle 18% (Performance / Feedback overlay) -->
       <section class="layer-stage" aria-label="焼き上がり演出">
@@ -104,7 +123,7 @@
 
       <div id="upgrade-rail" class="upgrade-rail" aria-label="強化カード"></div>
 
-      <!-- Bottom Compact Nav Tabs (Prep Drawer / Recipe Codex / School) -->
+      <!-- Bottom Compact Nav Tabs -->
       <nav class="dock-nav-bar" aria-label="屋台メニュー">
         <button id="btn-open-prep" class="dock-nav-btn" type="button">
           <span>🥣 仕込み</span>
@@ -115,12 +134,15 @@
           <span id="nav-codex-badge" class="nav-badge">0/30</span>
         </button>
         <button id="btn-open-school" class="dock-nav-btn dock-nav-school hidden" type="button">
-          <span id="nav-school-label">🏯 流派選択</span>
+          <span id="nav-school-label">🏯 流派</span>
+        </button>
+        <button id="btn-open-eco" class="dock-nav-btn dock-nav-eco hidden" type="button">
+          <span>🌊 生態系・工場</span>
         </button>
       </nav>
     </footer>
 
-    <!-- Half-Screen One-Handed Prep Drawer (裏の鉄板が見え続け、そのままペイント可能) -->
+    <!-- Half-Screen One-Handed Prep Drawer -->
     <section id="prep-drawer" class="prep-drawer hidden" aria-label="7層仕込みドロワー">
       <div class="drawer-header">
         <div class="drawer-title-group">
@@ -133,7 +155,6 @@
         </div>
       </div>
 
-      <!-- マイメニュー（プリセット3枠）＋ 新食材開発 -->
       <div class="drawer-tools-row">
         <div class="preset-group" role="group" aria-label="マイメニュー">
           <span class="preset-label">My</span>
@@ -148,17 +169,48 @@
         </div>
       </div>
 
-      <!-- 7層切替タブ -->
       <div id="layer-tabs" class="layer-tabs" role="tablist"></div>
 
-      <!-- 具材ペイント案内バー（メイン具材タブ選択時のみ表示） -->
       <div id="paint-banner" class="paint-banner hidden">
         <span id="paint-banner-text">🎨 上の鉄板をなぞって穴ごとに塗り分け！</span>
         <button type="button" id="btn-paint-all" class="paint-all-btn">全穴に塗る</button>
       </div>
 
-      <!-- 解放済み素材チップ一覧 -->
       <div id="layer-items-grid" class="layer-items-grid"></div>
+    </section>
+
+    <!-- Phase 3: 生態系・工場＆M&Aドロワー（上中部に極小鉄板ミニモニター常時ライブ表示） -->
+    <section id="eco-drawer" class="eco-drawer hidden" aria-label="生態系・工場タブ">
+      <div class="drawer-header">
+        <div class="drawer-title-group">
+          <strong class="drawer-title">🌊 生態系・工場＆M&amp;A</strong>
+        </div>
+        <div class="drawer-head-actions">
+          <button id="btn-switch-nontako" class="nontako-shortcut-btn hidden" type="button">🧀 非タコへ切替</button>
+          <button id="btn-close-eco" class="drawer-close" type="button" aria-label="閉じる">✕</button>
+        </div>
+      </div>
+
+      <div class="eco-summary-strip">
+        <div class="eco-stat">
+          <span>タコ供給</span>
+          <strong id="eco-supply-val">+0/s</strong>
+        </div>
+        <div class="eco-stat">
+          <span>タコ消費</span>
+          <strong id="eco-demand-val">-0/s</strong>
+        </div>
+        <div class="eco-stat">
+          <span>純収支</span>
+          <strong id="eco-net-val">0/s</strong>
+        </div>
+        <div class="eco-stat">
+          <span>在庫</span>
+          <strong id="eco-stock-val">100.0%</strong>
+        </div>
+      </div>
+
+      <div id="eco-upgrade-list" class="eco-upgrade-list"></div>
     </section>
   </div>
 
@@ -177,7 +229,7 @@
     </div>
   </div>
 
-  <!-- 3大流派選択モーダル（累計¥500,000解禁） -->
+  <!-- 3大流派選択＆M&A吸収モーダル -->
   <div id="school-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="school-title">
     <div class="modal-sheet">
       <div class="modal-header">
@@ -186,7 +238,7 @@
       </div>
       <div class="modal-body">
         <p id="school-intro" class="school-intro">
-          累計売上 ¥500,000 達成！極める流派を1つ選ぶと、固有パッシブと専用強化ツリー2種が解放されます。
+          累計売上 ¥50万 達成！極める流派を1つ選ぶと、固有パッシブと専用強化ツリー2種が解放されます。
         </p>
         <div id="school-cards" class="school-cards"></div>
       </div>
@@ -210,6 +262,11 @@
         <div class="setting-row">
           <span>振動フィードバック</span>
           <button id="btn-toggle-haptics" class="pill-toggle on" type="button">ON</button>
+        </div>
+
+        <div class="setting-row">
+          <span>数値表記（万・億・兆 / K・M・B）</span>
+          <button id="btn-toggle-numfmt" class="pill-toggle on" type="button">和式</button>
         </div>
 
         <div class="stats-grid" id="stats-grid">
@@ -236,6 +293,15 @@
         <button id="btn-debug-10x" class="modal-action-btn debug-btn" type="button">
           デバッグ用：資金10倍（開発中テスト用）
         </button>
+
+        <div class="debug-sub-row">
+          <button id="btn-debug-deplete" class="modal-sub-btn debug-sub" type="button">
+            タコ枯渇テスト(在庫→0)
+          </button>
+          <button id="btn-debug-offline" class="modal-sub-btn debug-sub" type="button">
+            オフライン10分模擬
+          </button>
+        </div>
 
         <div class="reset-area">
           <button id="btn-reset-save" class="modal-action-btn danger-btn" type="button">

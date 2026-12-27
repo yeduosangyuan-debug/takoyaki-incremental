@@ -42,7 +42,7 @@ export class GameRenderer {
     this.holeGeoms = []; // [{ x, y, r, tx, ty, tr }]
     this.lastCols = 3;
     this.lastRows = 2;
-    this.compactTopMode = false; // 仕込みドロワー展開中に鉄板を上部表示領域へ寄せる
+    this.viewMode = 'normal'; // 'normal' | 'prep' | 'mini'
     this.paintModeActive = false;
     this.activeBrushFillingId = 'fil_madako';
     this.hasMixedFillings = false;
@@ -144,14 +144,18 @@ export class GameRenderer {
     this.resize();
   }
 
-  setDrawerState(drawerOpen, paintMode, brushFillingId) {
-    const changed = this.compactTopMode !== drawerOpen;
-    this.compactTopMode = drawerOpen;
-    this.paintModeActive = Boolean(drawerOpen && paintMode);
+  setViewMode(mode, paintMode = false, brushFillingId = null) {
+    const changed = this.viewMode !== mode;
+    this.viewMode = mode;
+    this.paintModeActive = Boolean(mode === 'prep' && paintMode);
     if (brushFillingId) this.activeBrushFillingId = brushFillingId;
     if (changed) {
       this._computeTargetLayout(this.lastCols, this.lastRows, false);
     }
+  }
+
+  setDrawerState(drawerOpen, paintMode, brushFillingId) {
+    this.setViewMode(drawerOpen ? 'prep' : 'normal', paintMode, brushFillingId);
   }
 
   setStreamerState(active, remaining, viewers) {
@@ -204,30 +208,47 @@ export class GameRenderer {
   }
 
   _computeTargetLayout(cols, rows, snapImmediate = false) {
-    // 通常時: 上部30%が舟皿演出エリア、下部70%が鉄板操作核
-    // ドロワー展開時: 上部0%〜64%の可視ウィンドウ内に鉄板をフィットさせてペイント可能にする
-    const topMargin = this.compactTopMode ? 8 : this.height * 0.30 + 6;
-    const bottomReserve = this.compactTopMode ? this.height * 0.34 : 24; // 正面火口スカート用の余白込み
-    const plateZoneH = Math.max(110, this.height - topMargin - bottomReserve);
+    // normal: 上部30%が舟皿演出エリア、下部70%が鉄板操作核
+    // prep: 仕込みドロワー展開中に上部可視ウィンドウへ大きくシフト（塗り分け可能）
+    // mini: 生態系・工場タブ閲覧中に極小の鉄板ミニモニターを上中部にライブ表示
+    let plateW;
+    let plateH;
+    let plateX;
+    let plateY;
 
-    const padX = Math.max(12, this.width * 0.042);
-    const maxPlateW = this.width - padX * 2;
-    const targetAspect = cols / rows;
-
-    let plateW = maxPlateW;
-    let plateH = plateW / Math.max(1.0, targetAspect * 0.94);
-
-    if (plateH > plateZoneH) {
-      plateH = plateZoneH;
-      plateW = Math.min(maxPlateW, plateH * Math.max(1.05, targetAspect * 1.08));
+    if (this.viewMode === 'mini') {
+      // 上部34%の可視帯（約150〜180px）の中央に収まる極小ライブモニター
+      const availH = Math.max(82, this.height * 0.30);
+      const targetAspect = cols / rows;
+      plateH = Math.min(availH - 28, 118);
+      plateW = Math.min(this.width * 0.56, Math.max(132, plateH * Math.max(1.15, targetAspect * 1.05)));
+      plateX = (this.width - plateW) * 0.5;
+      plateY = 14 + (availH - 22 - plateH) * 0.5;
     } else {
-      plateH = Math.min(plateZoneH, plateH * 1.04);
-    }
+      const topMargin = this.viewMode === 'prep' ? 8 : this.height * 0.30 + 6;
+      const bottomReserve = this.viewMode === 'prep' ? this.height * 0.34 : 24;
+      const plateZoneH = Math.max(110, this.height - topMargin - bottomReserve);
 
-    const plateX = (this.width - plateW) * 0.5;
-    const plateY = this.compactTopMode
-      ? topMargin + (plateZoneH - plateH) * 0.42
-      : topMargin + (plateZoneH - plateH) * 0.52;
+      const padX = Math.max(12, this.width * 0.042);
+      const maxPlateW = this.width - padX * 2;
+      const targetAspect = cols / rows;
+
+      plateW = maxPlateW;
+      plateH = plateW / Math.max(1.0, targetAspect * 0.94);
+
+      if (plateH > plateZoneH) {
+        plateH = plateZoneH;
+        plateW = Math.min(maxPlateW, plateH * Math.max(1.05, targetAspect * 1.08));
+      } else {
+        plateH = Math.min(plateZoneH, plateH * 1.04);
+      }
+
+      plateX = (this.width - plateW) * 0.5;
+      plateY =
+        this.viewMode === 'prep'
+          ? topMargin + (plateZoneH - plateH) * 0.42
+          : topMargin + (plateZoneH - plateH) * 0.52;
+    }
 
     this.targetPlateRect = { x: plateX, y: plateY, w: plateW, h: plateH };
     if (snapImmediate) {
@@ -391,7 +412,7 @@ export class GameRenderer {
     f.sx = hole.x;
     f.sy = hole.y;
 
-    if (laneActive && !this.compactTopMode) {
+    if (laneActive && this.viewMode === 'normal') {
       // 舟皿レーン左端の着地ポイントへ放物線飛行
       f.ex = this.width * 0.13 + (Math.random() - 0.5) * 10;
       f.ey = stageH * 0.62;
@@ -662,9 +683,11 @@ export class GameRenderer {
     const ctx = this.ctx;
     ctx.clearRect(0, 0, this.width, this.height);
 
-    // 0. 上中部18% 舟皿・トッピングレーン（ドロワー展開時はスッキリ非表示）
-    if (!this.compactTopMode) {
+    // 0. 上中部18% 舟皿・トッピングレーン（通常時のみ）
+    if (this.viewMode === 'normal') {
       this._drawStageOrLane(ctx, stats);
+    } else if (this.viewMode === 'mini') {
+      this._drawMiniMonitorFrame(ctx, stats);
     }
 
     // 1. 鉄板下の熱気グロー
@@ -680,25 +703,70 @@ export class GameRenderer {
     }
 
     // 4. 24穴以降の中央「超高温」陽炎エフェクト
-    if (stats.hasHeatMap) {
+    if (stats.hasHeatMap && this.viewMode !== 'mini') {
       this._drawHeatShimmer(ctx);
     }
 
-    // 5. 千枚通しスワイプトレイル（ペイントモード時は具材色）
+    // 5. 千枚通しスワイプトレイル
     this._drawTrails(ctx, trails, trailLifetime, stats);
 
     // 6. 飛行中のたこ焼き＆炭化片
-    this._drawFlyers(ctx);
-    this._drawCharFlyers(ctx);
+    if (this.viewMode !== 'mini') {
+      this._drawFlyers(ctx);
+      this._drawCharFlyers(ctx);
+    }
 
     // 7. パーティクル（上限100）
     this._drawParticles(ctx);
 
     // 8. フローティング売上テキスト & コンボ
-    this._drawPopups(ctx);
-    if (!this.compactTopMode) {
+    if (this.viewMode !== 'mini') {
+      this._drawPopups(ctx);
+    }
+    if (this.viewMode === 'normal') {
       this._drawCombo(ctx);
     }
+  }
+
+  _drawMiniMonitorFrame(ctx, stats) {
+    const { x, y, w, h } = this.plateRect;
+    const padX = 14;
+    const padTop = 16;
+    const padBot = 16;
+    const bx = x - padX;
+    const by = Math.max(3, y - padTop);
+    const bw = w + padX * 2;
+    const bh = h + padTop + padBot;
+
+    ctx.save();
+    this._roundRect(ctx, bx, by, bw, bh, 12);
+    ctx.fillStyle = 'rgba(18, 14, 12, 0.92)';
+    ctx.fill();
+    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = stats.takoDepleted
+      ? 'rgba(239, 68, 68, 0.72)'
+      : 'rgba(52, 211, 153, 0.45)';
+    ctx.stroke();
+
+    // LIVE ランプ＆ラベル
+    const blink = 0.5 + Math.abs(Math.sin(this.time * 4)) * 0.5;
+    ctx.beginPath();
+    ctx.arc(bx + 11, by + 9, 3.2, 0, Math.PI * 2);
+    ctx.fillStyle = stats.takoDepleted
+      ? `rgba(239, 68, 68, ${blink})`
+      : `rgba(52, 211, 153, ${blink})`;
+    ctx.fill();
+
+    ctx.fillStyle = '#e7d8c7';
+    ctx.font = '800 9px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(
+      stats.takoDepleted ? 'LIVE 鉄板（タコ枯渇中！）' : 'LIVE 鉄板モニター稼働中',
+      bx + 18,
+      by + 9
+    );
+    ctx.restore();
   }
 
   _drawStageOrLane(ctx, stats) {
@@ -969,10 +1037,11 @@ export class GameRenderer {
    */
   _draw3DTakoyakiStand(ctx, stats) {
     const { x, y, w, h } = this.plateRect;
-    const topInset = Math.min(18, w * 0.048); // 台形パースの上辺絞り
-    const framePad = 8;
-    const apronH = 18; // 正面垂直スカート高さ（ガス火口パネル）
-    const slabH = 7;   // 鋳鉄の厚みリップ
+    const isMini = this.viewMode === 'mini';
+    const topInset = Math.min(isMini ? 7 : 18, w * 0.048);
+    const framePad = isMini ? 4 : 8;
+    const apronH = isMini ? 8 : 18;
+    const slabH = isMini ? 3 : 7;
 
     // 外枠ステンレス台座の頂点
     const oxTL = x - framePad + topInset;

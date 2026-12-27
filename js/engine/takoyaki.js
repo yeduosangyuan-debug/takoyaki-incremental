@@ -1,5 +1,5 @@
 /**
- * 鉄板スロット状態遷移・熱分布ヒートマップ・穴別具材・自動振動・並列店舗ラインエンジン
+ * 鉄板スロット状態遷移・熱分布ヒートマップ・穴別具材・Phase 3タコ在庫枯渇フォールバック・オフライン収益計算
  */
 
 import { ITEMS_BY_ID } from '../config/items.js';
@@ -24,6 +24,8 @@ export const FRESHNESS_MAX = 2.0;
 export const FRESHNESS_MIN = 0.8;
 export const JUST_QUALITY_MULT = 1.2;
 export const HEAT_MATCH_BONUS = 1.35;
+export const TAKO_SHORTAGE_REV_MULT = 0.1; // タコ枯渇フォールバック: 売上1/10
+export const TAKO_SHORTAGE_BURN_PENALTY = 0.36; // タコ枯渇フォールバック: 焦げ率UP
 
 export const HEAT_ZONES = {
   mid: { id: 'mid', label: '中温', speedMult: 1.0 },
@@ -31,19 +33,12 @@ export const HEAT_ZONES = {
   ultra: { id: 'ultra', label: '超高温', speedMult: 2.2 },
 };
 
-/**
- * 24穴(6×4) / 36穴(6×6) での穴ごとの熱分布ゾーンを計算
- */
 export function getHeatZoneForIndex(index, cols, rows) {
   if (cols * rows < 24) return 'mid';
   const r = Math.floor(index / cols);
   const c = index % cols;
+  if (r === 0 || r === rows - 1 || c === 0 || c === cols - 1) return 'mid';
 
-  // 外周1マス = 中温 (×1.0)
-  if (r === 0 || r === rows - 1 || c === 0 || c === cols - 1) {
-    return 'mid';
-  }
-  // 中心2×2 = 超高温 (×2.2)
   const midRowMin = Math.floor(rows / 2) - 1;
   const midRowMax = Math.floor(rows / 2);
   const midColMin = Math.floor(cols / 2) - 1;
@@ -51,7 +46,6 @@ export function getHeatZoneForIndex(index, cols, rows) {
   if (r >= midRowMin && r <= midRowMax && c >= midColMin && c <= midColMax) {
     return 'ultra';
   }
-  // 中周 = 高温 (×1.5)
   return 'high';
 }
 
@@ -68,9 +62,10 @@ export function createSlot(index, defaultFilling = 'fil_madako') {
     justCount: 0,
     heatMatched: false,
     isSpicy: false,
+    takoShortage: false, // タコ在庫0%時にタコ具材を焼いた場合のフォールバックフラグ
     readyAge: 0,
     freshness: FRESHNESS_MAX,
-    // 描画アニメーション用
+    // 描画アニメーション値
     wobble: 0,
     flipAnim: 0,
     pourAnim: 0,
@@ -131,9 +126,6 @@ export class TakoyakiPlate {
     this.ensureGrid(cols, rows, defaultFilling);
   }
 
-  /**
-   * 穴ごとの具材ペイント塗り分け
-   */
   paintSlotFilling(slotIndex, fillingId) {
     const slot = this.slots[slotIndex];
     if (!slot || !ITEMS_BY_ID[fillingId]) return false;
@@ -159,8 +151,30 @@ export class TakoyakiPlate {
   }
 
   /**
-   * 毎フレーム更新
+   * 現在の鉄板の具材構成からタコ消費統計を算出
    */
+  getPlateTakoProfile() {
+    let totalTakoCost = 0;
+    let takoHoleCount = 0;
+    let charDummyCount = 0;
+    const n = Math.max(1, this.slots.length);
+    for (let i = 0; i < this.slots.length; i++) {
+      const fid = this.slots[i].fillingId;
+      if (fid === 'fil_char_dummy') charDummyCount++;
+      const it = ITEMS_BY_ID[fid];
+      const tc = it ? it.stats.takoCost || 0 : 0;
+      if (tc > 0) {
+        totalTakoCost += tc;
+        takoHoleCount++;
+      }
+    }
+    return {
+      avgTakoCost: totalTakoCost / n,
+      takoRatio: takoHoleCount / n,
+      charDummyRatio: charDummyCount / n,
+    };
+  }
+
   update(dt, stats, heatPaused = false) {
     const events = [];
     const baseSpeed = stats.activeSpeedMult;
@@ -185,10 +199,15 @@ export class TakoyakiPlate {
         ? (HEAT_ZONES[s.heatZone] ? HEAT_ZONES[s.heatZone].speedMult : 1.0)
         : 1.0;
       const holeSpeed = baseSpeed * zoneMult * fillingSpeed;
-      const burnRatio =
-        filling && filling.stats.charChanceBonus > 0
-          ? OVERCOOK_BURN_RATIO - filling.stats.charChanceBonus
-          : OVERCOOK_BURN_RATIO;
+
+      let burnRatio = OVERCOOK_BURN_RATIO;
+      if (filling && filling.stats.charChanceBonus > 0) {
+        burnRatio -= filling.stats.charChanceBonus;
+      }
+      if (s.takoShortage) {
+        // タコなし焼きは焦げやすい！
+        burnRatio = Math.max(1.06, burnRatio - TAKO_SHORTAGE_BURN_PENALTY);
+      }
 
       if (s.state === SLOT_STATE.COOKING) {
         s.cookTime += dt * holeSpeed;
@@ -202,14 +221,17 @@ export class TakoyakiPlate {
         const ratio = Math.min(1, s.readyAge / decaySec);
         s.freshness = FRESHNESS_MAX - (FRESHNESS_MAX - FRESHNESS_MIN) * ratio;
 
-        if (s.readyAge >= decaySec + READY_BURN_EXTRA_SEC) {
+        const readyBurnLimit = s.takoShortage
+          ? decaySec * 0.5 + 3.5
+          : decaySec + READY_BURN_EXTRA_SEC;
+        if (s.readyAge >= readyBurnLimit) {
           this._burnSlot(s);
           events.push({ type: 'burn', slotIndex: i });
         }
       }
     }
 
-    // 1. 自動千枚通し（Phase 1: 1.2秒に1穴返し・回収）
+    // 1. 自動千枚通し（Phase 1）
     if (!heatPaused && stats.autoPickCount > 0) {
       this.autoPickAccum += dt * stats.autoPickCount * stats.buzzCustomerMult;
       let safety = 0;
@@ -226,7 +248,7 @@ export class TakoyakiPlate {
       }
     }
 
-    // 2. 高速振動オートターン（Phase 2: 自動投入＋超高速振動返し・回収）
+    // 2. 高速振動オートターン（Phase 2）
     if (!heatPaused && stats.vibeLv > 0) {
       const actionsPerSec = (2.6 + stats.vibeLv * 2.8) * stats.buzzCustomerMult;
       this.vibeAccum += dt * actionsPerSec;
@@ -244,28 +266,38 @@ export class TakoyakiPlate {
       }
     }
 
-    // 3. 並列鉄板ライン（バックヤード増設ライン：秒間100個突破のエンジン）
+    // 3. 並列鉄板ライン（バックヤード増設ライン × 巨大小麦プラント）
     if (!heatPaused && stats.parallelLines > 0) {
-      // 1ラインあたりの秒間生産力（鉄板穴数・焼き速度・客湧き連動）
       const perLinePps =
-        (stats.holeCount * Math.min(28, stats.activeSpeedMult) * 0.16) *
-        stats.buzzCustomerMult;
+        stats.holeCount *
+        Math.min(34, stats.activeSpeedMult) *
+        0.16 *
+        stats.buzzCustomerMult *
+        (stats.wheatFactoryMult || 1);
       const totalParallelPps = stats.parallelLines * perLinePps;
       this.parallelAccum += dt * totalParallelPps;
       const count = Math.floor(this.parallelAccum);
       if (count > 0) {
         this.parallelAccum -= count;
-        // ランダムに鉄板上の具材分布を反映
+        const profile = this.getPlateTakoProfile();
         const sampleSlot = this.slots[Math.floor(Math.random() * this.slots.length)];
-        const unitRev = this._computeSlotRevenue(sampleSlot, stats, 1.85, 1.1);
+        const baseUnitRev = this._computeSlotRevenue(sampleSlot, stats, 1.85, 1.1, false);
+
+        // タコ枯渇時はタコ具材比率分だけ売上1/10フォールバック（非タコ具材へ塗り替えれば満額維持！）
+        const shortageFrac = stats.takoDepleted ? profile.takoRatio : 0;
+        const effectiveMult = (1 - shortageFrac) + shortageFrac * TAKO_SHORTAGE_REV_MULT;
+        const takoUsed = stats.phase3Unlocked ? count * profile.avgTakoCost : 0;
+
         const spicyChance = stats.hasRussian ? 0.05 : 0;
         const hasSpicy = spicyChance > 0 && Math.random() < 1 - Math.pow(1 - spicyChance, count);
         events.push({
           type: 'parallel_serve',
           count,
-          revenue: Math.round(unitRev * count),
+          revenue: Math.round(baseUnitRev * effectiveMult * count),
           freshness: 1.85,
           isSpicy: hasSpicy,
+          takoUsed,
+          takoShortage: shortageFrac > 0.5,
         });
       }
     }
@@ -278,11 +310,11 @@ export class TakoyakiPlate {
     slot.progress = 0;
     slot.cookTime = 0;
     slot.readyAge = 0;
+    slot.takoShortage = false;
     slot.burnFlash = 1.0;
   }
 
   _runAutoPick(stats, allowAutoPour) {
-    // 焦げ専用ダミー芯は自動返しせず焦げ生産に回す
     let bestFlip = null;
     let bestFlipScore = -1;
 
@@ -320,7 +352,6 @@ export class TakoyakiPlate {
       }
     }
 
-    // 高速振動オートターン導入時は空き穴へ自動投入＆焦げ自動回収
     if (allowAutoPour) {
       for (const s of this.slots) {
         if (s.state === SLOT_STATE.EMPTY) {
@@ -339,7 +370,7 @@ export class TakoyakiPlate {
     return null;
   }
 
-  _computeSlotRevenue(slot, stats, freshness, qualityMult) {
+  _computeSlotRevenue(slot, stats, freshness, qualityMult, takoShortage = false) {
     const filling = ITEMS_BY_ID[slot ? slot.fillingId : this.defaultFilling];
     const fBonus = filling ? filling.stats.priceBonus || 0 : 0;
     const fMult = filling ? filling.stats.priceMult || 1.0 : 1.0;
@@ -347,9 +378,19 @@ export class TakoyakiPlate {
       stats.hasHeatMap &&
       slot &&
       filling &&
-      (filling.stats.bestHeatZone === slot.heatZone || filling.stats.bestHeatZone === 'any');
-    const heatMult = heatMatched && filling.stats.bestHeatZone !== 'any' ? HEAT_MATCH_BONUS : 1.0;
-    return (stats.basePrice + fBonus) * fMult * freshness * qualityMult * heatMult * stats.buzzPriceMult;
+      filling.stats.bestHeatZone !== 'any' &&
+      filling.stats.bestHeatZone === slot.heatZone;
+    const heatMult = heatMatched ? HEAT_MATCH_BONUS : 1.0;
+    const shortageMult = takoShortage ? TAKO_SHORTAGE_REV_MULT : 1.0;
+    return (
+      (stats.basePrice + fBonus) *
+      fMult *
+      freshness *
+      qualityMult *
+      heatMult *
+      stats.buzzPriceMult *
+      shortageMult
+    );
   }
 
   interactSlot(slotIndex, stats, options = {}) {
@@ -360,6 +401,9 @@ export class TakoyakiPlate {
     // 1. EMPTY -> 生地＆具材投入
     if (slot.state === SLOT_STATE.EMPTY) {
       const filling = ITEMS_BY_ID[slot.fillingId];
+      const takoCost = filling ? filling.stats.takoCost || 0 : 0;
+      const isShortage = Boolean(stats.phase3Unlocked && takoCost > 0 && stats.takoDepleted);
+
       slot.state = SLOT_STATE.COOKING;
       slot.flips = 0;
       slot.cookTime = 0;
@@ -373,10 +417,18 @@ export class TakoyakiPlate {
           filling.stats.bestHeatZone === slot.heatZone
       );
       slot.isSpicy = false;
+      slot.takoShortage = isShortage;
       slot.readyAge = 0;
       slot.freshness = FRESHNESS_MAX;
       slot.pourAnim = 1.0;
-      return { type: 'pour', slotIndex, isAuto };
+
+      return {
+        type: 'pour',
+        slotIndex,
+        takoUsed: stats.phase3Unlocked && !isShortage ? takoCost : 0,
+        takoShortage: isShortage,
+        isAuto,
+      };
     }
 
     // 2. COOKING -> 返し可能ゾーンならクルッと返す / 生焼けならプルッと無反応
@@ -403,7 +455,6 @@ export class TakoyakiPlate {
         slot.readyAge = 0;
         slot.freshness = FRESHNESS_MAX;
 
-        // ロシアンたこ焼き機: 5%で激辛混入（ハバネロ具材なら35%）
         const spicyProb =
           slot.fillingId === 'fil_habanero'
             ? 0.35
@@ -435,16 +486,17 @@ export class TakoyakiPlate {
       };
     }
 
-    // 3. READY -> 回収して舟皿レーン／売上計上へ
+    // 3. READY -> 回収して売上計上
     if (slot.state === SLOT_STATE.READY) {
       const freshness = slot.freshness;
       const qualityMult = slot.qualityMult;
       const justCount = slot.justCount;
       const isSpicy = slot.isSpicy;
       const heatMatched = slot.heatMatched;
+      const takoShortage = slot.takoShortage;
       const fillingId = slot.fillingId;
       const revenue = Math.round(
-        this._computeSlotRevenue(slot, stats, freshness, qualityMult)
+        this._computeSlotRevenue(slot, stats, freshness, qualityMult, takoShortage)
       );
 
       slot.state = SLOT_STATE.EMPTY;
@@ -454,6 +506,7 @@ export class TakoyakiPlate {
       slot.qualityMult = 1.0;
       slot.justCount = 0;
       slot.isSpicy = false;
+      slot.takoShortage = false;
       slot.readyAge = 0;
       slot.freshness = FRESHNESS_MAX;
 
@@ -466,6 +519,7 @@ export class TakoyakiPlate {
         justCount,
         isSpicy,
         heatMatched,
+        takoShortage,
         fillingId,
         isAuto,
       };
@@ -480,6 +534,7 @@ export class TakoyakiPlate {
       slot.qualityMult = 1.0;
       slot.justCount = 0;
       slot.isSpicy = false;
+      slot.takoShortage = false;
       slot.readyAge = 0;
       slot.freshness = FRESHNESS_MAX;
       slot.burnFlash = 0;
@@ -495,6 +550,98 @@ export class TakoyakiPlate {
     return null;
   }
 
+  /**
+   * オフライン収益の一括定常出力計算（自動ピックまたは工場ライン稼働時）
+   */
+  computeOfflineReport(elapsedSec, stats, currentTakoStock) {
+    const cappedSec = Math.min(86400, Math.max(0, elapsedSec));
+    const hasAuto =
+      stats.autoPickCount > 0 ||
+      stats.vibeLv > 0 ||
+      stats.parallelLines > 0 ||
+      stats.takoSupplyPerSec > 0;
+    if (!hasAuto || cappedSec < 10) return null;
+
+    const profile = this.getPlateTakoProfile();
+
+    // 自動稼働時の定常秒間提供個数（メイン鉄板＋並列ライン）
+    let mainPps = 0;
+    if (stats.vibeLv > 0) {
+      const actionsPerSec = 2.6 + stats.vibeLv * 2.8;
+      // 1個完成 = 投入+返し2回+回収 = 4アクション相当
+      mainPps = Math.min(
+        (stats.holeCount * stats.activeSpeedMult) / 8.0,
+        actionsPerSec / 4.0
+      );
+    } else if (stats.autoPickCount > 0) {
+      // 自動千枚通しのみの場合は放置時の定常補助出力
+      mainPps = (stats.autoPickCount / 1.2) * 0.25;
+    }
+
+    const parallelPps =
+      stats.parallelLines > 0
+        ? stats.parallelLines *
+          stats.holeCount *
+          Math.min(34, stats.activeSpeedMult) *
+          0.16 *
+          (stats.wheatFactoryMult || 1)
+        : 0;
+
+    const totalPps = mainPps + parallelPps;
+    const sampleSlot = this.slots[0];
+    const avgUnitRev = this._computeSlotRevenue(sampleSlot, stats, 1.75, 1.05, false);
+
+    // Phase 3 タコ収支計算（枯渇前後で時間帯を分割して正確算出）
+    const demandPerSec = stats.phase3Unlocked ? totalPps * profile.avgTakoCost : 0;
+    const supplyPerSec = stats.phase3Unlocked ? stats.takoSupplyPerSec : 0;
+    const netTakoPerSec = supplyPerSec - demandPerSec;
+
+    let normalSec = cappedSec;
+    let depletedSec = 0;
+    let endTakoStock = currentTakoStock;
+
+    if (stats.phase3Unlocked) {
+      if (netTakoPerSec < 0) {
+        const timeToEmpty = currentTakoStock / Math.abs(netTakoPerSec);
+        if (timeToEmpty < cappedSec) {
+          normalSec = Math.max(0, timeToEmpty);
+          depletedSec = cappedSec - normalSec;
+          endTakoStock = 0;
+        } else {
+          endTakoStock = currentTakoStock + netTakoPerSec * cappedSec;
+        }
+      } else {
+        endTakoStock = currentTakoStock + netTakoPerSec * cappedSec;
+      }
+    }
+
+    const depletedRevMult =
+      (1 - profile.takoRatio) + profile.takoRatio * TAKO_SHORTAGE_REV_MULT;
+
+    const earnedMoney = Math.round(
+      totalPps * avgUnitRev * (normalSec + depletedSec * depletedRevMult)
+    );
+    const totalPieces = Math.round(totalPps * cappedSec);
+    const takoDelta = Math.round(endTakoStock - currentTakoStock);
+
+    // 焦げ収支（ダミー芯配置 or 枯渇中の焦げ or 焦げ発電所の消費）
+    const charGenPerSec =
+      profile.charDummyRatio * (stats.vibeLv > 0 ? 0.6 : 0.15) +
+      (depletedSec > 0 ? 0.25 * (depletedSec / cappedSec) : 0);
+    const charDelta = Math.round(charGenPerSec * cappedSec);
+
+    if (earnedMoney <= 0 && takoDelta === 0 && charDelta === 0) return null;
+
+    return {
+      elapsedSec: Math.round(cappedSec),
+      earnedMoney,
+      totalPieces,
+      takoDelta,
+      charDelta,
+      ranOutOfTako: depletedSec > 0 && profile.takoRatio > 0,
+    };
+  }
+
   serialize() {
     return this.slots.map((s) => ({
       state: s.state,
@@ -505,6 +652,7 @@ export class TakoyakiPlate {
       qualityMult: Number(s.qualityMult.toFixed(3)),
       justCount: s.justCount,
       isSpicy: Boolean(s.isSpicy),
+      takoShortage: Boolean(s.takoShortage),
       readyAge: Number(s.readyAge.toFixed(3)),
       freshness: Number(s.freshness.toFixed(3)),
     }));
@@ -526,6 +674,7 @@ export class TakoyakiPlate {
       dst.qualityMult = Number(src.qualityMult) || 1.0;
       dst.justCount = Number(src.justCount) || 0;
       dst.isSpicy = Boolean(src.isSpicy);
+      dst.takoShortage = Boolean(src.takoShortage);
       dst.readyAge = Number(src.readyAge) || 0;
       dst.freshness = Number(src.freshness) || FRESHNESS_MAX;
     }
